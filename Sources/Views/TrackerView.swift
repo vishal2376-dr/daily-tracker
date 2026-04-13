@@ -61,9 +61,16 @@ struct TrackerView: View {
             .padding(.top, 12)
             .padding(.bottom, 8)
             
-            // Calendar Header
-            WeekCalendarView(selectedDate: $viewModel.selectedDate, todayDate: viewModel.todayDate)
-                .padding(.bottom, 8)
+            // Calendar Header with Navigation Arrows
+            WeekCalendarView(
+                selectedDate: $viewModel.selectedDate,
+                todayDate: viewModel.todayDate,
+                weekOffset: $viewModel.weekOffset,
+                onPreviousWeek: { viewModel.goToPreviousWeek() },
+                onNextWeek: { viewModel.goToNextWeek() },
+                onResetWeek: { viewModel.resetToCurrentWeek() }
+            )
+            .padding(.bottom, 8)
             
             Divider().opacity(0.5)
             
@@ -160,46 +167,101 @@ struct SettingsView: View {
 struct WeekCalendarView: View {
     @Binding var selectedDate: Date
     let todayDate: Date
+    @Binding var weekOffset: Int
+    var onPreviousWeek: () -> Void
+    var onNextWeek: () -> Void
+    var onResetWeek: () -> Void
+    
+    /// Whether we're viewing a week other than the current one
+    private var isOffsetWeek: Bool { weekOffset != 0 }
     
     var body: some View {
-        HStack(spacing: 6) {
-            ForEach(getWeekDays(), id: \.self) { date in
-                let isSelected = isSameDay(date1: date, date2: selectedDate)
-                let isToday = isSameDay(date1: date, date2: todayDate)
-                
-                VStack(spacing: 4) {
-                    Text(dayOfWeek(date: date))
-                        .font(.system(size: 10, weight: .bold, design: .rounded))
-                        .foregroundColor(isSelected ? .white.opacity(0.9) : .secondary)
+        VStack(spacing: 6) {
+            // Show month/year context label when viewing non-current week
+            if isOffsetWeek {
+                HStack {
+                    Text(weekRangeLabel())
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundColor(.secondary)
                     
-                    Text(dayOfMonth(date: date))
-                        .font(.system(size: 14, weight: isSelected ? .bold : .medium, design: .rounded))
-                        .foregroundColor(isSelected ? .white : .primary)
+                    Spacer()
                     
-                    Circle()
-                        .fill(isToday ? (isSelected ? Color.white : Color.blue) : Color.clear)
-                        .frame(width: 4, height: 4)
+                    Button(action: {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
+                            onResetWeek()
+                        }
+                    }) {
+                        Text("Today")
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .foregroundColor(.blue)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.blue.opacity(0.1))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(PlainButtonStyle())
                 }
-                .frame(maxWidth: .infinity, minHeight: 56)
-                .background(
-                    RoundedRectangle(cornerRadius: 10)
-                        .fill(isSelected ? Color.blue : Color(NSColor.controlBackgroundColor).opacity(0.5))
-                        .shadow(color: isSelected ? Color.blue.opacity(0.3) : Color.clear, radius: 2, x: 0, y: 1)
-                )
-                .onTapGesture {
+                .padding(.horizontal, 16)
+            }
+            
+            // Week navigation row
+            HStack(spacing: 6) {
+                // Previous week arrow
+                WeekNavButton(direction: .left) {
                     withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-                        selectedDate = date
+                        onPreviousWeek()
+                    }
+                }
+                
+                // Day cells
+                HStack(spacing: 6) {
+                    ForEach(getWeekDays(), id: \.self) { date in
+                        let isSelected = isSameDay(date1: date, date2: selectedDate)
+                        let isToday = isSameDay(date1: date, date2: todayDate)
+                        
+                        VStack(spacing: 4) {
+                            Text(dayOfWeek(date: date))
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                .foregroundColor(isSelected ? .white.opacity(0.9) : .secondary)
+                            
+                            Text(dayOfMonth(date: date))
+                                .font(.system(size: 14, weight: isSelected ? .bold : .medium, design: .rounded))
+                                .foregroundColor(isSelected ? .white : .primary)
+                            
+                            Circle()
+                                .fill(isToday ? (isSelected ? Color.white : Color.blue) : Color.clear)
+                                .frame(width: 4, height: 4)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 56)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10)
+                                .fill(isSelected ? Color.blue : Color(NSColor.controlBackgroundColor).opacity(0.5))
+                                .shadow(color: isSelected ? Color.blue.opacity(0.3) : Color.clear, radius: 2, x: 0, y: 1)
+                        )
+                        .onTapGesture {
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
+                                selectedDate = date
+                            }
+                        }
+                    }
+                }
+                
+                // Next week arrow
+                WeekNavButton(direction: .right) {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
+                        onNextWeek()
                     }
                 }
             }
+            .padding(.horizontal, 8)
         }
-        .padding(.horizontal, 16)
     }
     
     private func getWeekDays() -> [Date] {
         let calendar = Calendar.current
-        let today = todayDate
-        guard let weekInterval = calendar.dateInterval(of: .weekOfYear, for: today) else { return [] }
+        // Start from todayDate, then offset by weekOffset weeks
+        guard let offsetDate = calendar.date(byAdding: .weekOfYear, value: weekOffset, to: todayDate),
+              let weekInterval = calendar.dateInterval(of: .weekOfYear, for: offsetDate) else { return [] }
         var days: [Date] = []
         for i in 0..<7 {
             if let date = calendar.date(byAdding: .day, value: i, to: weekInterval.start) {
@@ -207,6 +269,17 @@ struct WeekCalendarView: View {
             }
         }
         return days
+    }
+    
+    /// Returns a label like "Mar 31 – Apr 6, 2026"
+    private func weekRangeLabel() -> String {
+        let days = getWeekDays()
+        guard let first = days.first, let last = days.last else { return "" }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MMM d"
+        let yearFormatter = DateFormatter()
+        yearFormatter.dateFormat = ", yyyy"
+        return "\(formatter.string(from: first)) – \(formatter.string(from: last))\(yearFormatter.string(from: last))"
     }
     
     private func isSameDay(date1: Date, date2: Date) -> Bool {
@@ -223,6 +296,49 @@ struct WeekCalendarView: View {
         let formatter = DateFormatter()
         formatter.dateFormat = "d"
         return formatter.string(from: date)
+    }
+}
+
+/// Polished navigation arrow button for week browsing
+struct WeekNavButton: View {
+    enum Direction {
+        case left, right
+        var iconName: String {
+            switch self {
+            case .left: return "chevron.left"
+            case .right: return "chevron.right"
+            }
+        }
+    }
+    
+    let direction: Direction
+    let action: () -> Void
+    @State private var isHovering = false
+    @State private var isPressed = false
+    
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: direction.iconName)
+                .font(.system(size: 11, weight: .heavy, design: .rounded))
+                .foregroundColor(isHovering ? .blue : .secondary)
+                .frame(width: 26, height: 44)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(isHovering ? Color.blue.opacity(0.12) : Color(NSColor.controlBackgroundColor).opacity(0.4))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(isHovering ? Color.blue.opacity(0.25) : Color.clear, lineWidth: 1)
+                )
+                .scaleEffect(isPressed ? 0.9 : 1.0)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PlainButtonStyle())
+        .onHover { hovering in
+            withAnimation(.easeInOut(duration: 0.15)) {
+                isHovering = hovering
+            }
+        }
     }
 }
 

@@ -24,8 +24,12 @@ swiftc -swift-version 5 -O -parse-as-library \
   -target arm64-apple-macosx13.0 \
   -sdk $(xcrun --show-sdk-path --sdk macosx) \
   Sources/DailyTrackerApp.swift \
+  Sources/Models/MarkdownStorage.swift \
   Sources/Models/TrackerViewModel.swift \
   Sources/Views/TrackerView.swift \
   -o "$MACOS_DIR/$APP_NAME"
+
+# Ad-hoc code sign (required for notifications to work)
+codesign --force --sign - "$APP_DIR"
 
 echo "Build complete. $APP_DIR created."

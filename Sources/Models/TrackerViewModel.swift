@@ -41,14 +41,18 @@ struct TaskItem: Identifiable, Codable {
 }
 
 class TrackerViewModel: ObservableObject {
-    @Published var tasks: [TaskItem] = [] {
+    /// Tasks for the currently selected date only (loaded from markdown file)
+    @Published var tasks: [TaskItem] = []
+    
+    @Published var selectedDate: Date = Date() {
         didSet {
-            saveTasks()
+            reloadTasksForSelectedDate()
         }
     }
-    
-    @Published var selectedDate: Date = Date()
     @Published var todayDate: Date = Date()
+    
+    /// Week offset from the current week. 0 = this week, -1 = last week, +1 = next week.
+    @Published var weekOffset: Int = 0
     
     @Published var reminderTime: Date = Calendar.current.date(bySettingHour: 11, minute: 0, second: 0, of: Date()) ?? Date() {
         didSet {
@@ -58,8 +62,7 @@ class TrackerViewModel: ObservableObject {
     }
     
     var filteredTasks: [TaskItem] {
-        let currentStr = selectedDate.simpleDateString
-        return tasks.filter { $0.dateString == currentStr }
+        return tasks
     }
     
     var currentStreak: Int {
@@ -67,8 +70,7 @@ class TrackerViewModel: ObservableObject {
         var streak = 0
         var checkDate = todayDate
         
-        let todayStr = checkDate.simpleDateString
-        let todaysTasks = tasks.filter { $0.dateString == todayStr }
+        let todaysTasks = MarkdownStorage.shared.loadTasks(for: checkDate)
         
         if todaysTasks.isEmpty {
             checkDate = calendar.date(byAdding: .day, value: -1, to: checkDate)!
@@ -79,9 +81,9 @@ class TrackerViewModel: ObservableObject {
             checkDate = calendar.date(byAdding: .day, value: -1, to: checkDate)!
         }
         
-        while true {
-            let dateStr = checkDate.simpleDateString
-            let dayTasks = tasks.filter { $0.dateString == dateStr }
+        // Look back up to 365 days to avoid infinite loops
+        for _ in 0..<365 {
+            let dayTasks = MarkdownStorage.shared.loadTasks(for: checkDate)
             if !dayTasks.isEmpty && dayTasks.allSatisfy({ $0.isCompleted }) {
                 streak += 1
                 checkDate = calendar.date(byAdding: .day, value: -1, to: checkDate)!
@@ -93,11 +95,15 @@ class TrackerViewModel: ObservableObject {
         return streak
     }
     
-    private let tasksKey = "daily_tracker_tasks"
     private let settingsKey = "daily_tracker_reminder_time"
     
     init() {
-        loadTasks()
+        // Migrate existing UserDefaults data to markdown files (one-time)
+        MarkdownStorage.shared.migrateFromUserDefaults()
+        
+        // Load tasks for today
+        reloadTasksForSelectedDate()
+        
         if let savedTime = UserDefaults.standard.object(forKey: settingsKey) as? Date {
             self.reminderTime = savedTime
         }
@@ -127,7 +133,18 @@ class TrackerViewModel: ObservableObject {
         if !calendar.isDate(todayDate, inSameDayAs: unreactiveToday) {
             todayDate = unreactiveToday
             selectedDate = unreactiveToday
+            weekOffset = 0
         }
+    }
+    
+    /// Reload tasks from the markdown file for the currently selected date
+    private func reloadTasksForSelectedDate() {
+        tasks = MarkdownStorage.shared.loadTasks(for: selectedDate)
+    }
+    
+    /// Save current tasks to the markdown file for the selected date
+    private func saveCurrentTasks() {
+        MarkdownStorage.shared.saveTasks(tasks, for: selectedDate)
     }
     
     func addTask(title: String) {
@@ -136,22 +153,26 @@ class TrackerViewModel: ObservableObject {
         
         let newTask = TaskItem(title: trimmedTitle, dateString: selectedDate.simpleDateString)
         tasks.insert(newTask, at: 0)
+        saveCurrentTasks()
     }
     
     func toggleTask(_ task: TaskItem) {
         if let index = tasks.firstIndex(where: { $0.id == task.id }) {
             tasks[index].isCompleted.toggle()
+            saveCurrentTasks()
         }
     }
     
     func updateTaskTitle(_ task: TaskItem, newTitle: String) {
         if let index = tasks.firstIndex(where: { $0.id == task.id }) {
             tasks[index].title = newTitle
+            saveCurrentTasks()
         }
     }
     
     func deleteTask(_ task: TaskItem) {
         tasks.removeAll(where: { $0.id == task.id })
+        saveCurrentTasks()
     }
     
     func copyTaskToNextDay(_ task: TaskItem) {
@@ -160,37 +181,59 @@ class TrackerViewModel: ObservableObject {
         guard let currentDate = formatter.date(from: task.dateString),
               let nextDate = Calendar.current.date(byAdding: .day, value: 1, to: currentDate) else { return }
         
+        // Load existing tasks for the next day, add the new one, and save
+        var nextDayTasks = MarkdownStorage.shared.loadTasks(for: nextDate)
         let newTask = TaskItem(title: task.title, dateString: formatter.string(from: nextDate))
-        tasks.insert(newTask, at: 0)
+        nextDayTasks.insert(newTask, at: 0)
+        MarkdownStorage.shared.saveTasks(nextDayTasks, for: nextDate)
     }
     
+    /// Clears all tasks for the selected day (deletes the .md file, never the folder)
     func clearAllTasks() {
-        let currentStr = selectedDate.simpleDateString
-        tasks.removeAll(where: { $0.dateString == currentStr })
+        tasks.removeAll()
+        MarkdownStorage.shared.deleteDay(for: selectedDate)
     }
     
-    private func saveTasks() {
-        if let encodedData = try? JSONEncoder().encode(tasks) {
-            UserDefaults.standard.set(encodedData, forKey: tasksKey)
-        }
+    // MARK: - Week Navigation
+    
+    func goToPreviousWeek() {
+        weekOffset -= 1
+    }
+    
+    func goToNextWeek() {
+        weekOffset += 1
+    }
+    
+    func resetToCurrentWeek() {
+        weekOffset = 0
+        selectedDate = todayDate
     }
     
     private func saveSettings() {
         UserDefaults.standard.set(reminderTime, forKey: settingsKey)
     }
     
-    private func loadTasks() {
-        if let savedData = UserDefaults.standard.data(forKey: tasksKey),
-           let decodedTasks = try? JSONDecoder().decode([TaskItem].self, from: savedData) {
-            self.tasks = decodedTasks
-        }
-    }
-    
     // Notification Logic
     private func requestNotificationPermission() {
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, _ in
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, error in
+            if let error = error {
+                print("[Notifications] Authorization error: \(error)")
+            }
+            print("[Notifications] Permission granted: \(granted)")
             if granted {
-                self.scheduleDailyReminder()
+                DispatchQueue.main.async {
+                    self.scheduleDailyReminder()
+                }
+            }
+        }
+        
+        // Also check existing permission status and schedule if already granted
+        center.getNotificationSettings { settings in
+            if settings.authorizationStatus == .authorized {
+                DispatchQueue.main.async {
+                    self.scheduleDailyReminder()
+                }
             }
         }
     }
@@ -210,8 +253,11 @@ class TrackerViewModel: ObservableObject {
         let request = UNNotificationRequest(identifier: "dailyReminder", content: content, trigger: trigger)
         center.add(request) { error in
             if let error = error {
-                print("Failed to schedule notification: \(error)")
+                print("[Notifications] Failed to schedule: \(error)")
+            } else {
+                print("[Notifications] Reminder scheduled for \(components.hour ?? 0):\(String(format: "%02d", components.minute ?? 0))")
             }
         }
     }
 }
+
