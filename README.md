@@ -2,6 +2,10 @@
 
 A modern, highly polished macOS native daily task tracker written purely in Swift and SwiftUI. Designed to operate seamlessly as both a Menu Bar utility and a standard desktop application.
 
+## Showcase
+
+![Demo](showcase/demo.png)
+
 ## Features
 
 - **Native macOS Interface**: Built with raw SwiftUI and AppKit, utilizing `NSVisualEffectView` for glassmorphism and `SMAppService` for automatic login startup.
